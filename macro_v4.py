@@ -67,7 +67,10 @@ def collect_vintages():
     except Exception as ex:fails.append((id,d,str(ex)[:120]))
    return id,out,fails
  with cf.ThreadPoolExecutor(max_workers=6) as ex:
-  for id,pts,fail in ex.map(task,jobs):store[id].update(pts);errors.extend(fail)
+  futures=[ex.submit(task,j) for j in jobs]
+  for future in cf.as_completed(futures):
+   id,pts,fail=future.result();store[id].update(pts);errors.extend(fail)
+   save_json(CACHE/(id+'.json'),store[id])
  for id,p in store.items():save_json(CACHE/(id+'.json'),p)
  coverage={k:sum(bool(v) for v in x.values()) for k,x in store.items()}
  return store,dict(requested=len(dates),coverage=coverage,errors=errors[:20],failure_count=len(errors),source=ALFRED)
@@ -277,6 +280,9 @@ def update_v4(data,archive,stamp):
  return data
 def attach_vintage(data):
  data.setdefault('v4',{})
+ cc=data.get('status',{}).get('CENSUS_CURRENT',{})
+ if cc.get('month') and cc['month']<shift(dt.date.today().isoformat()[:7],-3):
+  cc['state']='stale';cc['message']='Retrieved successfully but detailed observation lags current calendar by more than three months; no extrapolation.'
  path=ROOT/'vintage_results.json'
  if path.exists():
   obj=json.loads(path.read_text(encoding='utf8'));data['v4']['vintage']=obj
