@@ -1,4 +1,6 @@
 """US inflation monitor. Local-first; no imputation or mixed-vintage joins."""
+import research
+import zipfile
 import argparse, csv, io, json, math, re, os, datetime as dt, concurrent.futures as cf
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -12,6 +14,29 @@ SPECS={}
 def add(id,label,kind,group,agency): SPECS[id]=dict(label=label,kind=kind,group=group,agency=agency,url='https://fred.stlouisfed.org/series/'+id)
 for x in [('PCEPI','التضخم العام','level','inflation','BEA'),('PCEPILFE','التضخم الأساسي','level','inflation','BEA'),('PCETRIM12M159SFRBDAL','التضخم المقصوص','rate','inflation','Dallas Fed'),('PCETRIM6M680SFRBDAL','المقصوص: 6 أشهر سنوياً','rate6','inflation','Dallas Fed'),('MPCEI02FRBCLE','التضخم الوسيط','rate','inflation','Cleveland Fed'),('DGDSRG3M086SBEA','أسعار السلع','level','price','BEA'),('DDURRG3M086SBEA','أسعار السلع المعمرة','level','price','BEA'),('DNDGRG3M086SBEA','أسعار السلع غير المعمرة','level','price','BEA'),('DSERRG3M086SBEA','أسعار الخدمات','level','price','BEA'),('DPCERA3M086SBEA','الاستهلاك الحقيقي','level','quantity','BEA'),('DGDSRA3M086SBEA','الاستهلاك الحقيقي للسلع','level','quantity','BEA'),('DDURRA3M086SBEA','الاستهلاك الحقيقي للمعمرة','level','quantity','BEA'),('DNDGRA3M086SBEA','الاستهلاك الحقيقي لغير المعمرة','level','quantity','BEA'),('DSERRA3M086SBEA','الاستهلاك الحقيقي للخدمات','level','quantity','BEA'),('PPIFIS','أسعار المنتجين: الطلب النهائي (SA)','level','cost','BLS'),('PPIFID','أسعار المنتجين: الطلب النهائي (NSA)','nsa','cost','BLS'),('IREXFUELS','أسعار الواردات باستثناء الوقود','nsa','cost','BLS'),('IR2','أسعار واردات السلع الرأسمالية','nsa','cost','BLS'),('IR4','أسعار واردات السلع الاستهلاكية دون السيارات','nsa','cost','BLS'),('IZ3344','أسعار واردات أشباه الموصلات والمكونات','nsa','tech','BLS'),('BOPGIMP','واردات السلع: ميزان المدفوعات','flow','trade','BEA / Census'),('BOPGEXP','صادرات السلع: ميزان المدفوعات','flow','trade','BEA / Census')]: add(*x)
 add('PP001260M','الخدمات باستثناء الإسكان والطاقة (Supercore)','level','inflation','BEA')
+add("DPCXRG3M086SBEA","التضخم الأساسي السوقي","level","regime","BEA")
+add("UNRATE","البطالة","rate","labor","BLS")
+add("UNEMPLOY","عدد العاطلين (ألف)","level","labor","BLS")
+add("JTSJOL","الشواغر (ألف)","level","labor","BLS")
+add("CES0500000003","متوسط الأجر بالساعة","level","labor","BLS")
+add("PAYEMS","الوظائف غير الزراعية (ألف)","level","labor","BLS")
+add("SAHMREALTIME","قاعدة Sahm الآنية","rate","labor","Federal Reserve / Sahm")
+add("PSAVERT","معدل الادخار الشخصي","rate","demand_macro","BEA")
+add("DSPIC96","الدخل الحقيقي المتاح","level","demand_macro","BEA")
+add("FEDFUNDS","الفائدة الفيدرالية الفعلية","rate","financial","Federal Reserve")
+add("GS10","عائد الخزانة 10 سنوات","rate","financial","Federal Reserve")
+add("GS2","عائد الخزانة سنتان","rate","financial","Federal Reserve")
+add("TB3MS","عائد أذون 3 أشهر","rate","financial","Federal Reserve")
+add("T10YIEM","تعادل التضخم 10 سنوات","rate","financial","Federal Reserve")
+add("T5YIFRM","تعادل التضخم 5y5y","rate","financial","Federal Reserve")
+add("PCU33443344","أسعار منتجي الشرائح والمكونات","nsa","ai","BLS")
+add("CUSR0000SEHF01","أسعار الكهرباء للمستهلك","level","ai","BLS")
+add("PCU523940523940","أسعار منتجي خدمات إدارة المحافظ والاستشارات","nsa","regime","BLS")
+add("ULCNFB","تكلفة وحدة العمل (فصلي)","level","productivity","BLS")
+add("OPHNFB","إنتاجية ساعة العمل (فصلي)","level","productivity","BLS")
+add("NFCI","مؤشر الظروف المالية (متوسط شهر مكتمل)","rate","financial","Chicago Fed")
+add("WRESBAL","احتياطيات المصارف (متوسط شهر مكتمل، مليون دولار)","level","liquidity","Federal Reserve")
+add("RRPONTSYD","الريبو العكسي لليلة (متوسط شهر مكتمل، مليار دولار)","rate","liquidity","Federal Reserve")
 PAIRS=[('الإجمالي','PCEPI','DPCERA3M086SBEA'),('السلع','DGDSRG3M086SBEA','DGDSRA3M086SBEA'),('المعمرة','DDURRG3M086SBEA','DDURRA3M086SBEA'),('غير المعمرة','DNDGRG3M086SBEA','DNDGRA3M086SBEA'),('الخدمات','DSERRG3M086SBEA','DSERRA3M086SBEA')]
 def now(): return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
 def monthshift(m,n):
@@ -41,7 +66,7 @@ def fred_parse(raw,id):
  return out
 
 def fetch_fred(id):
- raw=get('https://fred.stlouisfed.org/graph/fredgraph.csv?'+urlencode({'id':id}));return fred_parse(raw,id),raw
+ raw=get('https://fred.stlouisfed.org/graph/fredgraph.csv?'+urlencode({'id':id}));return (research.completed_month_parse(raw,id) if id in ('NFCI','WRESBAL','RRPONTSYD') else fred_parse(raw,id)),raw
 
 def archive(tag,raw,stamp):
  p=RAW/stamp; p.mkdir(parents=True,exist_ok=True); (p/tag).write_bytes(raw)
@@ -218,7 +243,12 @@ def update():
    status[name]={'state':'ok','checked':now()};ok+=1
   except Exception as e:fail(name,e)
  try:
-  reg=get(BEA_FLAT+'SeriesRegister.txt'); raw=get(BEA_FLAT+'nipadataM.txt')
+  try:
+   reg=get(BEA_FLAT+'SeriesRegister.txt'); raw=get(BEA_FLAT+'nipadataM.txt')
+   pts=official_detail_parse(reg,raw)
+  except Exception:
+   z=zipfile.ZipFile(io.BytesIO(get('https://www.bea.gov/national/Release/TXT/FlatFiles.ZIP')))
+   reg=z.read('SeriesRegister.txt'); raw=z.read('nipadataM.txt')
   pts=official_detail_parse(reg,raw)
   # Store only the selected official observations, not the large full flat file on each run.
   prior=[max(v['points']) for k,v in data['series'].items() if k.startswith('bea_') and k.endswith('_contrib') and v.get('points')]
@@ -228,12 +258,20 @@ def update():
   for k,v in pts.items():install(k,v['points'],{a:b for a,b in v.items() if a!='points'})
   status['BEA_DETAIL']={'state':'ok','checked':now(),'month':current,'series':len(pts)};ok+=1
  except Exception as e:fail('BEA_DETAIL',e)
+ try:
+  raw=get(research.CENSUS_URL); pts=research.census_parse(raw)
+  for k,p in pts.items():
+   old=data['series'].get(k,{}).get('points',{})
+   if old and max(p)<max(old):raise ValueError('Census workbook older than cache')
+   install(k,p,dict(label={'census_dc':'إنفاق بناء مراكز البيانات','census_nonres':'البناء الخاص غير السكني','census_other':'البناء غير السكني دون مراكز البيانات'}[k],kind='flow',group='ai',agency='US Census',url=research.CENSUS_URL))
+  archive('Census_private_SAAR.xlsx',raw,stamp);status['CENSUS_DC']={'state':'ok','checked':now()};ok+=1
+ except Exception as e:fail('CENSUS_DC',e)
  if ok:data['last_success']=now()
  data['pairs']=PAIRS;data['specs']=SPECS
  save(data);print(f'{ok} sources updated; failures retained in status.');return ok
 
 def save(data):
- data=clean_public(data)
+ data=research.run(clean_public(data))
  SITE.mkdir(exist_ok=True); text=json.dumps(data,ensure_ascii=False,allow_nan=False,separators=(',',':')); tmp=DATA.with_suffix('.tmp');tmp.write_text(text,encoding='utf8');tmp.replace(DATA)
  template=(ROOT/'template.html').read_text(encoding='utf8'); html=template.replace('/*DATA*/null',text.replace('</','<\\/'));p=SITE/'index.html'; t=p.with_suffix('.tmp');t.write_text(html,encoding='utf8');t.replace(p)
 
