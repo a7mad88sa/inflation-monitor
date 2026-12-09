@@ -268,12 +268,44 @@ def update_v4(data,archive,stamp):
   if p:install(k,p,{'credit_hqm_gap':'HQM 10Y minus Treasury 10Y (not OAS)','credit_hqm_curve':'HQM 30Y minus 10Y'}[k],'US Treasury / calculated','https://home.treasury.gov/data/treasury-coupon-issues-and-corporate-bond-yield-curve/corporate-bond-yield-curve','pp')
  data['v4']=data.get('v4',{})
  data['v4']['ai_lp']=local_projection(data)
+ data['v4']['latest_risk']=latest_risk(data)
  data['v4']['cds_status']='restricted; not redistributed; source DTCC internal/personal use'
  # The expensive vintage backfill runs in a separate workflow, not on every daily refresh.
  path=ROOT/'vintage_results.json'
  if path.exists():
   obj=json.loads(path.read_text(encoding='utf8'));data['v4']['vintage']=obj
  return data
+def attach_vintage(data):
+ data.setdefault('v4',{})
+ path=ROOT/'vintage_results.json'
+ if path.exists():
+  obj=json.loads(path.read_text(encoding='utf8'));data['v4']['vintage']=obj
+  meta=obj['meta'];counts=meta['coverage']
+  data['status']['ALFRED']={'state':'ok' if min(counts.values(),default=0)>=40 else 'error','coverage':counts,'requested':meta['requested'],'failure_count':meta['failure_count'],'date':obj['date']}
+ else:data['status']['ALFRED']={'state':'pending','message':'Separate vintage workflow has not completed'}
+ return data
+
+def latest_risk(data):
+ # Separate diagnostic backtest on latest revised data; not real time.
+ s=data['series'];months=sorted(s.get('PCEPI',{}).get('points',{}));rows=[]
+ for m in months:
+  a=grow(s,'PCEPI',m,6,True);b=grow(s,'DPCERA3M086SBEA',m,6,True)
+  c=grow(s,'CES0500000003',shift(m,-1),12)
+  future=shift(m,6);pi=grow(s,'PCEPI',future,6,True);q=grow(s,'DPCERA3M086SBEA',future,6,True)
+  if all(v is not None for v in (a,b,c)):rows.append((m,[a,b,c],pi,q))
+ out=[]
+ for cutoff,weak in ((3,1),(2.5,0),(4,1)):
+  obs=[]
+  for m,x,pi,q in rows:
+   train=[z for z in rows if z[0]<=shift(m,-7) and z[2] is not None and z[3] is not None]
+   y=[int(z[2]>cutoff and z[3]<weak) for z in train]
+   if len(y)<60 or min(sum(y),len(y)-sum(y))<5 or pi is None or q is None:continue
+   obs.append([m,int(pi>cutoff and q<weak),logistic([z[1] for z in train],y,x),(sum(y)+1)/(len(y)+2)])
+  if not obs:continue
+  a=np.array([z[1:] for z in obs]);base=float(np.mean((a[:,0]-a[:,2])**2));br=float(np.mean((a[:,0]-a[:,1])**2))
+  out.append(dict(pi=cutoff,q=weak,n=len(a),events=int(sum(a[:,0])),brier=br,baseline=base,skill=100*(1-br/base) if base else None,first=obs[0][0],last=obs[-1][0],status='latest_vintage_exploratory'))
+ return out
+
 def vintage_main():
  store,meta=collect_vintages()
  result=dict(meta=meta,forecasts=forecast_pti(store),stagflation=stag_pti(store),date=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),method='Quarter-end ALFRED snapshots; target first subsequent available quarterly snapshot, not exact first release.')
