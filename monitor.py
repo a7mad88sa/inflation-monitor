@@ -47,6 +47,8 @@ def archive(tag,raw,stamp):
 
 def monthparse(x):
  s=str(x).strip()
+ match=re.fullmatch(r'(\d{4})[mM](0?[1-9]|1[0-2])',s)
+ if match:return f'{int(match[1]):04d}-{int(match[2]):02d}'
  for f in ('%Y-%m-%d','%Y-%m','%m/%d/%Y','%m/%d/%y','%b-%y','%b %Y','%B %Y','%m/%Y','%Y-%m-%d %H:%M:%S'):
   try:return dt.datetime.strptime(s,f).strftime('%Y-%m')
   except ValueError: pass
