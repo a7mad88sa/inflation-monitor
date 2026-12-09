@@ -2,7 +2,7 @@ name: Daily inflation refresh
 on:
   workflow_dispatch:
   push:
-    branches: [macro-v4-validation]
+    branches: [macro-v4-live-check]
     paths: ['.github/workflows/update.yml']
   schedule:
     - cron: '15 15 * * *'
