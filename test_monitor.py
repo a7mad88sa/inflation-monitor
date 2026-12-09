@@ -45,4 +45,13 @@ class TestMonitor(unittest.TestCase):
   x=research.completed_month_parse(raw.encode(),'NFCI')
   self.assertEqual(x['2024-01'],11.5)
   self.assertEqual(x['2025-01'],2)
+ def test_fractional_trim(self):
+  import panel
+  self.assertAlmostEqual(panel.trim([(-5,1),(1,8),(9,1)],.1,.1),1)
+  self.assertAlmostEqual(panel.trim([(0,1),(10,1)],.25,0),20/3)
+ def test_fiscal(self):
+  import research
+  s={'GDP':{'points':{'2026-07':30000}},'WRESBAL':{'points':{'2026-07':3000000,'2026-08':3000000,'2026-09':3000000}}}
+  self.assertAlmostEqual(research.quarter_reserves(s,'2026-07'),10)
+  self.assertIsNone(research.quarter_reserves(s,'2026-08'))
 if __name__=='__main__':unittest.main()
