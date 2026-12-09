@@ -34,4 +34,15 @@ class TestMonitor(unittest.TestCase):
   import math
   self.assertAlmostEqual(out['bea_software_contrib']['points']['2025-01'],10*math.log(1.1))
   self.assertEqual(out['bea_computers_contrib']['points']['2025-01'],0)
+ def test_macro_missing(self):
+  import research
+  self.assertIsNone(research.grow({},'absent','2026-01'))
+  self.assertIsNone(research.calc({},['a','b'],'2026-01',lambda a,b:a-b))
+  self.assertEqual(research.backtests({'series':{}}),[])
+ def test_completed_month(self):
+  import research
+  raw='observation_date,NFCI\n'+'\n'.join(f'2024-{m:02d}-{day:02d},{day}' for m in range(1,13) for day in (1,8,15,22))+'\n2025-01-01,1\n2025-01-08,2\n2025-01-15,3'
+  x=research.completed_month_parse(raw.encode(),'NFCI')
+  self.assertEqual(x['2024-01'],11.5)
+  self.assertEqual(x['2025-01'],2)
 if __name__=='__main__':unittest.main()
