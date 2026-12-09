@@ -2,7 +2,7 @@ name: Verify public production assets
 on:
   workflow_dispatch:
   push:
-    branches: [v4-public-health-test]
+    branches: [risk-ui-health-v41]
     paths: ['.github/workflows/health.yml']
   schedule:
     - cron: '45 15 * * *'
@@ -23,4 +23,4 @@ jobs:
           mkdir -p /tmp/production-reference
           for f in index.html data.json pce_panel.json; do git show FETCH_HEAD:site/$f > /tmp/production-reference/$f; done
       - name: Verify public Cloudflare assets against production GitHub
-        run: python verify_deployment.py --expected /tmp/production-reference --attempts 3
+        run: python verify_deployment.py --expected /tmp/production-reference --attempts 5
