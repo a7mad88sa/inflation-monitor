@@ -1,0 +1,30 @@
+name: Daily inflation refresh
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 15 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: inflation-update
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Update sources
+        run: python monitor.py --update || echo 'All sources failed; retaining status and previous data'
+        env:
+          BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
+      - name: Save data and revision snapshots
+        run: |
+          git config user.name 'inflation-monitor[bot]'
+          git config user.email 'inflation-monitor[bot]@users.noreply.github.com'
+          git add site
+          if [ -d archive ]; then git add archive; fi
+          if ! git diff --cached --quiet; then git commit -m 'Update inflation data'; git push; fi

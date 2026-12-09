@@ -1,0 +1,165 @@
+"""US inflation monitor. Local-first; no imputation or mixed-vintage joins."""
+import argparse, csv, io, json, math, re, os, datetime as dt, concurrent.futures as cf
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+ROOT=Path(__file__).resolve().parent; SITE=ROOT/'site'; DATA=SITE/'data.json'; RAW=ROOT/'archive'
+SF='https://www.frbsf.org/research-and-insights/data-and-indicators/'
+DISP=SF+'pce-personal-consumption-expenditure-price-index-pcepi/'
+SUP=SF+'supply-and-demand-driven-pce-inflation/'
+# kind: level -> exact percent changes; rate -> published YoY; nsa -> YoY only; flow -> SA nominal flow
+SPECS={}
+def add(id,label,kind,group,agency): SPECS[id]=dict(label=label,kind=kind,group=group,agency=agency,url='https://fred.stlouisfed.org/series/'+id)
+for x in [('PCEPI','التضخم العام','level','inflation','BEA'),('PCEPILFE','التضخم الأساسي','level','inflation','BEA'),('PCETRIM12M159SFRBDAL','التضخم المقصوص','rate','inflation','Dallas Fed'),('PCETRIM6M680SFRBDAL','المقصوص: 6 أشهر سنوياً','rate6','inflation','Dallas Fed'),('MPCEI02FRBCLE','التضخم الوسيط','rate','inflation','Cleveland Fed'),('DGDSRG3M086SBEA','أسعار السلع','level','price','BEA'),('DDURRG3M086SBEA','أسعار السلع المعمرة','level','price','BEA'),('DNDGRG3M086SBEA','أسعار السلع غير المعمرة','level','price','BEA'),('DSERRG3M086SBEA','أسعار الخدمات','level','price','BEA'),('DPCERA3M086SBEA','الاستهلاك الحقيقي','level','quantity','BEA'),('DGDSRA3M086SBEA','الاستهلاك الحقيقي للسلع','level','quantity','BEA'),('DDURRA3M086SBEA','الاستهلاك الحقيقي للمعمرة','level','quantity','BEA'),('DNDGRA3M086SBEA','الاستهلاك الحقيقي لغير المعمرة','level','quantity','BEA'),('DSERRA3M086SBEA','الاستهلاك الحقيقي للخدمات','level','quantity','BEA'),('PPIFIS','أسعار المنتجين: الطلب النهائي (SA)','level','cost','BLS'),('PPIFID','أسعار المنتجين: الطلب النهائي (NSA)','nsa','cost','BLS'),('IREXFUELS','أسعار الواردات باستثناء الوقود','nsa','cost','BLS'),('IR2','أسعار واردات السلع الرأسمالية','nsa','cost','BLS'),('IR4','أسعار واردات السلع الاستهلاكية دون السيارات','nsa','cost','BLS'),('IZ3344','أسعار واردات أشباه الموصلات والمكونات','nsa','tech','BLS'),('BOPGIMP','واردات السلع: ميزان المدفوعات','flow','trade','BEA / Census'),('BOPGEXP','صادرات السلع: ميزان المدفوعات','flow','trade','BEA / Census')]: add(*x)
+PAIRS=[('الإجمالي','PCEPI','DPCERA3M086SBEA'),('السلع','DGDSRG3M086SBEA','DGDSRA3M086SBEA'),('المعمرة','DDURRG3M086SBEA','DDURRA3M086SBEA'),('غير المعمرة','DNDGRG3M086SBEA','DNDGRA3M086SBEA'),('الخدمات','DSERRG3M086SBEA','DSERRA3M086SBEA')]
+def now(): return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
+def monthshift(m,n):
+ y,k=map(int,m.split('-')); i=y*12+k-1+n; return f'{i//12:04d}-{i%12+1:02d}'
+def num(x):
+ try:
+  v=float(str(x).replace(',','')); return v if math.isfinite(v) else None
+ except (TypeError,ValueError): return None
+def change(s,m,n,annual=False):
+ a,b=s.get(m),s.get(monthshift(m,-n));
+ if a is None or b is None or b<=0 or a<=0:return None
+ return 100*((a/b)**(12/n if annual else 1)-1)
+def get(url):
+ with urlopen(Request(url,headers={'User-Agent':'InflationResearchMonitor/1.0'}),timeout=25) as r: return r.read()
+def fred_parse(raw,id):
+ rd=csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))); fields=rd.fieldnames or []
+ date=next((x for x in fields if x.lower() in ('date','observation_date')),None)
+ if date is None or id not in fields: raise ValueError('CSV schema mismatch')
+ out={}
+ for r in rd:
+  d=r[date][:7]; v=num(r[id]);
+  if re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])',d) and d<=dt.date.today().isoformat()[:7] and v is not None:
+   if d in out: raise ValueError('duplicate month')
+   out[d]=v
+ if len(out)<13: raise ValueError('insufficient history')
+ if SPECS[id]['kind'] in ('level','nsa','flow') and any(v<=0 for v in out.values()): raise ValueError('nonpositive level')
+ return out
+
+def fetch_fred(id):
+ raw=get('https://fred.stlouisfed.org/graph/fredgraph.csv?'+urlencode({'id':id}));return fred_parse(raw,id),raw
+
+def archive(tag,raw,stamp):
+ p=RAW/stamp; p.mkdir(parents=True,exist_ok=True); (p/tag).write_bytes(raw)
+
+def monthparse(x):
+ s=str(x).strip()
+ for f in ('%Y-%m-%d','%Y-%m','%m/%d/%Y','%m/%d/%y','%b-%y','%b %Y','%B %Y','%m/%Y','%Y-%m-%d %H:%M:%S'):
+  try:return dt.datetime.strptime(s,f).strftime('%Y-%m')
+  except ValueError: pass
+ return None
+
+def dispersion_parse(raw):
+ import pandas as pd
+ out={}; names={'Fraction of Items with Price Increases':'diff_items','Fraction of Expenditures with Price Increases':'diff_weight','25th Percentile':'p25','75th Percentile':'p75','90th Percentile':'p90'}
+ for tab in pd.read_html(io.BytesIO(raw)):
+  cols=list(tab.columns)
+  if len(cols)<2:continue
+  dates=[monthparse(c[-1] if isinstance(c,tuple) else c) for c in cols[1:]]
+  if not any(dates):continue
+  section='distribution'
+  for row in tab.itertuples(index=False,name=None):
+   label=str(row[0]).strip(); low=label.lower()
+   if 'change in inflation' in low:section='accel';continue
+   if 'dispersion of inflation' in low:section='disp';continue
+   key=next((v for k,v in names.items() if label.startswith(k)),None)
+   if label.startswith('Median'):key='median_accel' if section=='accel' else 'median_distribution'
+   if section=='accel' and key in ('p25','p75','p90'):continue
+   if key:
+    for d,x in zip(dates,row[1:]):
+     v=num(x)
+     if d and v is not None:out.setdefault(key,{})[d]=v
+ if 'diff_items' not in out or 'diff_weight' not in out:raise ValueError('SF Fed table schema changed')
+ return out
+
+def supply_parse(raw):
+ # Accept named chart columns only; never infer by position.
+ rd=csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))); cols=rd.fieldnames or []
+ def col(pattern):return next((c for c in cols if re.search(pattern,c,re.I)),None)
+ d=col(r'date|month|period|^time$|^observation'); s=col(r'supply'); q=col(r'demand'); a=col(r'ambig|uncertain')
+ if not all((d,s,q,a)) or len({d,s,q,a})!=4:raise ValueError('SF chart headers require review: '+str(cols))
+ out={k:{} for k in ('supply','demand','ambiguous')}
+ for r in rd:
+  m=monthparse(r[d]); vals=[num(r[c]) for c in (s,q,a)]
+  if m and all(v is not None for v in vals):
+   for k,v in zip(out,vals):out[k][m]=v
+ if not out['supply']:raise ValueError('no valid SF observations')
+ return out
+
+
+# Optional detailed official BEA tables; API key is never stored or sent to the browser.
+BEA_LABELS={'computer software and accessories':'software','personal computers and peripheral equipment':'computers','recreational goods and vehicles':'recreation'}
+def bea_detail(key,table):
+ url='https://apps.bea.gov/api/data/?'+urlencode({'UserID':key,'method':'GetData','datasetname':'NIUnderlyingDetail','TableName':table,'Frequency':'M','Year':'ALL','ResultFormat':'JSON'})
+ raw=get(url); obj=json.loads(raw); rows=obj['BEAAPI']['Results']['Data']; out={}
+ for r in rows:
+  match=BEA_LABELS.get(str(r.get('LineDescription','')).strip().lower()); t=re.fullmatch(r'(\d{4})M(\d{2})',str(r.get('TimePeriod',''))); v=num(r.get('DataValue'))
+  if match and t and v is not None and v>0:out.setdefault(match,{})[t[1]+'-'+t[2]]=v
+ if not out:raise ValueError('no matched BEA detailed rows')
+ return out,raw
+
+def update():
+ data=json.loads(DATA.read_text(encoding='utf8')); stamp=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'); status=data.setdefault('status',{}); data['last_attempt']=now(); ok=0
+ def install(id,points,meta):
+  data['series'][id]={**meta,'points':points,'retrieved':now()};status[id]={'state':'ok','checked':now()}
+ def fail(id,e):status[id]={'state':'error','checked':now(),'message':str(e)[:250]}
+ with cf.ThreadPoolExecutor(max_workers=6) as ex:
+  jobs={ex.submit(fetch_fred,id):id for id in SPECS}
+  for f in cf.as_completed(jobs):
+   id=jobs[f]
+   try:
+    points,raw=f.result(); archive(id+'.csv',raw,stamp)
+    old=data['series'].get(id,{}).get('points',{});
+    if old and max(points)<max(old):raise ValueError('source older than cached data')
+    install(id,points,SPECS[id]);ok+=1
+   except Exception as e:fail(id,e)
+ for name,url,parser in [('SF_DISP',DISP,dispersion_parse),('SF_SUPPLY','https://www.frbsf.org/wp-content/uploads/supply-demand-pce-core-yoy-chart-4.csv',supply_parse)]:
+  try:
+   raw=get(url);archive(name+('.html' if name=='SF_DISP' else '.csv'),raw,stamp); pts=parser(raw)
+   for id,p in pts.items():
+    old=data['series'].get(id,{}).get('points',{}); merged={**old,**p};install(id,merged,dict(label=id,kind='pp' if name=='SF_SUPPLY' else 'rate',group=name,agency='San Francisco Fed',url=SUP if name=='SF_SUPPLY' else DISP))
+   status[name]={'state':'ok','checked':now()};ok+=1
+  except Exception as e:fail(name,e)
+ key=os.getenv('BEA_API_KEY')
+ if key:
+  for table,suffix in [('U20404','price'),('U20403','qty')]:
+   try:
+    pts,raw=bea_detail(key,table); archive(table+'.json',raw,stamp)
+    for id,p in pts.items():
+     install('bea_'+id+'_'+suffix,p,dict(label=id+' '+suffix,kind='level',group='tech_detail',agency='BEA',url='https://www.bea.gov/data/consumer-spending/main'))
+    status[table]={'state':'ok','checked':now()};ok+=1
+   except Exception as e:fail(table,str(e).replace(key,'[redacted]'))
+ else:
+  for table in ('U20404','U20403'):status[table]={'state':'optional','message':'BEA_API_KEY not configured'}
+ if ok:data['last_success']=now()
+ data['pairs']=PAIRS;data['specs']=SPECS
+ save(data);print(f'{ok} sources updated; failures retained in status.');return ok
+
+def save(data):
+ SITE.mkdir(exist_ok=True); text=json.dumps(data,ensure_ascii=False,allow_nan=False,separators=(',',':')); tmp=DATA.with_suffix('.tmp');tmp.write_text(text,encoding='utf8');tmp.replace(DATA)
+ template=(ROOT/'template.html').read_text(encoding='utf8'); html=template.replace('/*DATA*/null',text.replace('</','<\\/'));p=SITE/'index.html'; t=p.with_suffix('.tmp');t.write_text(html,encoding='utf8');t.replace(p)
+
+def seed(path):
+ from openpyxl import load_workbook
+ w=load_workbook(path,read_only=True,data_only=True);rows=list(w['Static'].values); dates=[monthparse(x) for x in rows[0][4:]]
+ series={}; cats=[]; skip=False
+ for i,r in enumerate(rows[1:],1):
+  level,label,_,weight=r[:4];
+  if not isinstance(level,int):continue
+  points={d:v for d,x in zip(dates,r[4:]) if d and (v:=num(x)) is not None}
+  if not points:continue
+  id='file_'+str(i); meta=dict(label=label,kind='rate' if level==0 else 'pp',group='file',agency='الملف المرفق',url='',points=points,level=level,weight=num(weight));series[id]=meta
+  if level==1:skip=label=='Nonprofits'
+  nextlevel=rows[i+1][0] if i+1<len(rows) else -1
+  if level>0 and not skip and (not isinstance(nextlevel,int) or nextlevel<=level) and meta['weight'] is not None:cats.append(id)
+ # Only public observations explicitly verified on source pages. No synthetic levels.
+ for id,p in {'PCETRIM12M159SFRBDAL':{'2026-10':2.4},'MPCEI02FRBCLE':{'2026-09':2.66557},'IZ3344':{'2025-01':76.1,'2025-02':76,'2025-03':76,'2025-04':75.8,'2025-05':75.5,'2025-06':75,'2025-07':74.9,'2025-08':77,'2025-09':77,'2025-11':77.4,'2025-12':77.3,'2026-01':78.1,'2026-02':83.4,'2026-03':85.1,'2026-04':91.1,'2026-05':96.4,'2026-06':98}}.items():series[id]={**SPECS[id],'points':p,'retrieved':None,'note':'لقطة من صفحة المصدر، ليست مزامنة مباشرة'}
+ data=dict(series=series,categories=cats,pairs=PAIRS,specs=SPECS,status={},last_attempt=None,last_success=None,seed_date='2026-12-09',file_month='2026-10');save(data)
+if __name__=='__main__':
+ p=argparse.ArgumentParser();p.add_argument('--seed');p.add_argument('--update',action='store_true');p.add_argument('--render',action='store_true');a=p.parse_args()
+ if a.seed:seed(a.seed)
+ if a.update:raise SystemExit(0 if update() else 1)
+ if a.render:save(json.loads(DATA.read_text(encoding='utf8')))
