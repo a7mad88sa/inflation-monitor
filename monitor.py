@@ -1,5 +1,6 @@
 """US inflation monitor. Local-first; no imputation or mixed-vintage joins."""
 import research
+import panel
 import zipfile
 import argparse, csv, io, json, math, re, os, datetime as dt, concurrent.futures as cf
 from pathlib import Path
@@ -13,7 +14,7 @@ SUP=SF+'supply-and-demand-driven-pce-inflation/'
 SPECS={}
 def add(id,label,kind,group,agency): SPECS[id]=dict(label=label,kind=kind,group=group,agency=agency,url='https://fred.stlouisfed.org/series/'+id)
 for x in [('PCEPI','التضخم العام','level','inflation','BEA'),('PCEPILFE','التضخم الأساسي','level','inflation','BEA'),('PCETRIM12M159SFRBDAL','التضخم المقصوص','rate','inflation','Dallas Fed'),('PCETRIM6M680SFRBDAL','المقصوص: 6 أشهر سنوياً','rate6','inflation','Dallas Fed'),('MPCEI02FRBCLE','التضخم الوسيط','rate','inflation','Cleveland Fed'),('DGDSRG3M086SBEA','أسعار السلع','level','price','BEA'),('DDURRG3M086SBEA','أسعار السلع المعمرة','level','price','BEA'),('DNDGRG3M086SBEA','أسعار السلع غير المعمرة','level','price','BEA'),('DSERRG3M086SBEA','أسعار الخدمات','level','price','BEA'),('DPCERA3M086SBEA','الاستهلاك الحقيقي','level','quantity','BEA'),('DGDSRA3M086SBEA','الاستهلاك الحقيقي للسلع','level','quantity','BEA'),('DDURRA3M086SBEA','الاستهلاك الحقيقي للمعمرة','level','quantity','BEA'),('DNDGRA3M086SBEA','الاستهلاك الحقيقي لغير المعمرة','level','quantity','BEA'),('DSERRA3M086SBEA','الاستهلاك الحقيقي للخدمات','level','quantity','BEA'),('PPIFIS','أسعار المنتجين: الطلب النهائي (SA)','level','cost','BLS'),('PPIFID','أسعار المنتجين: الطلب النهائي (NSA)','nsa','cost','BLS'),('IREXFUELS','أسعار الواردات باستثناء الوقود','nsa','cost','BLS'),('IR2','أسعار واردات السلع الرأسمالية','nsa','cost','BLS'),('IR4','أسعار واردات السلع الاستهلاكية دون السيارات','nsa','cost','BLS'),('IZ3344','أسعار واردات أشباه الموصلات والمكونات','nsa','tech','BLS'),('BOPGIMP','واردات السلع: ميزان المدفوعات','flow','trade','BEA / Census'),('BOPGEXP','صادرات السلع: ميزان المدفوعات','flow','trade','BEA / Census')]: add(*x)
-add('PP001260M','الخدمات باستثناء الإسكان والطاقة (Supercore)','level','inflation','BEA')
+add('IA001260M','الخدمات باستثناء الإسكان والطاقة (Supercore)','level','inflation','BEA')
 add("DPCXRG3M086SBEA","التضخم الأساسي السوقي","level","regime","BEA")
 add("UNRATE","البطالة","rate","labor","BLS")
 add("UNEMPLOY","عدد العاطلين (ألف)","level","labor","BLS")
@@ -37,6 +38,12 @@ add("OPHNFB","إنتاجية ساعة العمل (فصلي)","level","productivi
 add("NFCI","مؤشر الظروف المالية (متوسط شهر مكتمل)","rate","financial","Chicago Fed")
 add("WRESBAL","احتياطيات المصارف (متوسط شهر مكتمل، مليون دولار)","level","liquidity","Federal Reserve")
 add("RRPONTSYD","الريبو العكسي لليلة (متوسط شهر مكتمل، مليار دولار)","rate","liquidity","Federal Reserve")
+add("B235RC1Q027SBEA","إيرادات الرسوم الجمركية (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("A255RC1Q027SBEA","واردات السلع (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("GDP","الناتج الاسمي (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("A091RC1Q027SBEA","مدفوعات فوائد الحكومة الفيدرالية (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("GFDEBTN","إجمالي الدين العام الفيدرالي (فصلي، مليون دولار)","level","fiscal","US Treasury")
+add("MTSDS133FMS","الفائض/العجز الفيدرالي الشهري (مليون دولار NSA)","number","fiscal","US Treasury")
 PAIRS=[('الإجمالي','PCEPI','DPCERA3M086SBEA'),('السلع','DGDSRG3M086SBEA','DGDSRA3M086SBEA'),('المعمرة','DDURRG3M086SBEA','DDURRA3M086SBEA'),('غير المعمرة','DNDGRG3M086SBEA','DNDGRA3M086SBEA'),('الخدمات','DSERRG3M086SBEA','DSERRA3M086SBEA')]
 def now(): return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
 def monthshift(m,n):
@@ -215,6 +222,7 @@ def clean_public(data):
   if k.startswith('file_') or k.startswith('stl_') or k=='ppi_yoy_published':del data['series'][k]
  for k in list(data.get('status',{})):
   if k.startswith('file_') or k.startswith('stl_') or k in ('ppi_yoy_published','U20403','U20404'):del data['status'][k]
+ data['series'].pop('PP001260M',None);data.get('status',{}).pop('PP001260M',None)
  data['categories']=[]
  data.pop('file_month',None);data.pop('snapshot_date',None);data.pop('seed_date',None)
  data['version']='3.0-official'
@@ -257,6 +265,15 @@ def update():
   archive('BEA_selected.json',json.dumps(pts,ensure_ascii=False).encode('utf8'),stamp)
   for k,v in pts.items():install(k,v['points'],{a:b for a,b in v.items() if a!='points'})
   status['BEA_DETAIL']={'state':'ok','checked':now(),'month':current,'series':len(pts)};ok+=1
+  try:
+   p,derived=panel.parse(reg,raw)
+   target=SITE/'pce_panel.json'
+   if target.exists() and p['latest']<json.loads(target.read_text(encoding='utf8'))['latest']:raise ValueError('basket older than cache')
+   panel.save_panel(p,target)
+   for k,v in derived.items():install(k,v['points'],{a:b for a,b in v.items() if a!='points'})
+   data['panel']={k:p[k] for k in ('latest','coverage','unmatched')};data['panel']['count']=len(p['items'])
+   status['BEA_PANEL']={'state':'ok','checked':now(),'month':p['latest'],'items':len(p['items'])};ok+=1
+  except Exception as e:fail('BEA_PANEL',e)
  except Exception as e:fail('BEA_DETAIL',e)
  try:
   raw=get(research.CENSUS_URL); pts=research.census_parse(raw)
