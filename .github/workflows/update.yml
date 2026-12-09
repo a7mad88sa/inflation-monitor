@@ -1,12 +1,14 @@
 name: Daily inflation refresh
 on:
   workflow_dispatch:
+  push:
+    branches: [official-data-v3]
   schedule:
     - cron: '15 15 * * *'
 permissions:
   contents: write
 concurrency:
-  group: inflation-update
+  group: inflation-update-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   refresh:
@@ -17,10 +19,14 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
+      - name: Validate source parsers and research functions
+        run: python -m unittest -v
       - name: Update sources
-        run: python monitor.py --update || echo 'All sources failed; retaining status and previous data'
+        run: python monitor.py --update
         env:
           BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
+      - name: Validate public output
+        run: python -m unittest -v
       - name: Save data and revision snapshots
         run: |
           git config user.name 'inflation-monitor[bot]'
