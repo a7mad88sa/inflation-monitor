@@ -1,0 +1,38 @@
+name: Monthly ALFRED vintage research
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 17 1 * *'
+permissions:
+  contents: write
+concurrency:
+  group: inflation-update-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  vintage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Test research code
+        run: python -m unittest -v
+      - name: Fetch validated historical vintages
+        id: collect
+        continue-on-error: true
+        run: timeout 15m python macro_v4.py
+      - name: Persist validated partial cache and publish only computed results
+        if: always()
+        run: |
+          if [ -f vintage_results.json ]; then python monitor.py --render; fi
+          git config user.name 'inflation-monitor[bot]'
+          git config user.email 'inflation-monitor[bot]@users.noreply.github.com'
+          if [ -d vintages ]; then git add vintages; fi
+          if [ -f vintage_results.json ]; then git add vintage_results.json site; fi
+          if ! git diff --cached --quiet; then git commit -m 'Update validated ALFRED vintages'; git push; fi
+      - name: Surface incomplete vintage collection
+        if: steps.collect.outcome != 'success'
+        run: exit 1

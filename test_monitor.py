@@ -54,4 +54,27 @@ class TestMonitor(unittest.TestCase):
   s={'GDP':{'points':{'2026-07':30000}},'WRESBAL':{'points':{'2026-07':3000000,'2026-08':3000000,'2026-09':3000000}}}
   self.assertAlmostEqual(research.quarter_reserves(s,'2026-07'),10)
   self.assertIsNone(research.quarter_reserves(s,'2026-08'))
+ def test_alfred_strict(self):
+  import macro_v4 as v
+  raw=b'observation_date,PCEPILFE_20200331,PCEPILFE_20200630\n2020-01-01,100,101\n2020-04-01,.,102\n'
+  a=v.parse_alfred(raw,'PCEPILFE',['2020-03-31','2020-06-30'])
+  self.assertEqual(a['2020-03-31'],{'2020-01':100})
+  self.assertEqual(a['2020-06-30']['2020-01'],101)
+  with self.assertRaises(ValueError):v.parse_alfred(raw.replace(b'PCEPILFE_20200331',b'PCEPILFE'),'PCEPILFE',['2020-03-31'])
+ def test_pti_outcome(self):
+  import macro_v4 as v
+  dates=['2019-12-31','2020-03-31','2020-06-30','2020-09-30']
+  store={k:{d:{monthshift('2017-01',i):100+i for i in range(45) if monthshift('2017-01',i)<=d[:7]} for d in dates} for k in v.SERIES}
+  a=v.rows_pti(store,3)
+  self.assertTrue(a)
+  for x in a:
+   if x['outcome']:self.assertGreater(x['outcome'][0],x['origin'])
+ def test_logistic(self):
+  import macro_v4 as v
+  p=v.logistic([[0,0],[1,1],[2,2],[3,3],[4,4],[5,5]],[0,0,0,1,1,1],[4,4])
+  self.assertGreater(p,.5);self.assertLess(p,1)
+ def test_v4_missing(self):
+  import macro_v4 as v
+  self.assertEqual(v.local_projection({'series':{}}),[])
+  self.assertEqual(v.latest_risk({'series':{}}),[])
 if __name__=='__main__':unittest.main()

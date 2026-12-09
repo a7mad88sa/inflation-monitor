@@ -2,7 +2,8 @@ name: Daily inflation refresh
 on:
   workflow_dispatch:
   push:
-    branches: [official-data-v3-panel]
+    branches: [macro-v4-live-check]
+    paths: ['.github/workflows/update.yml']
   schedule:
     - cron: '15 15 * * *'
 permissions:
@@ -32,5 +33,7 @@ jobs:
           git config user.name 'inflation-monitor[bot]'
           git config user.email 'inflation-monitor[bot]@users.noreply.github.com'
           git add site
+          if [ -d vintages ]; then git add vintages; fi
+          if [ -f vintage_results.json ]; then git add vintage_results.json; fi
           if [ -d archive ]; then git add archive; fi
           if ! git diff --cached --quiet; then git commit -m 'Update inflation data'; git push; fi

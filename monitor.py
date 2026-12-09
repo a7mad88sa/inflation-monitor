@@ -1,5 +1,6 @@
 """US inflation monitor. Local-first; no imputation or mixed-vintage joins."""
 import research
+import macro_v4
 import panel
 import zipfile
 import argparse, csv, io, json, math, re, os, datetime as dt, concurrent.futures as cf
@@ -44,6 +45,10 @@ add("GDP","الناتج الاسمي (فصلي، مليار دولار SAAR)","l
 add("A091RC1Q027SBEA","مدفوعات فوائد الحكومة الفيدرالية (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
 add("GFDEBTN","إجمالي الدين العام الفيدرالي (فصلي، مليون دولار)","level","fiscal","US Treasury")
 add("MTSDS133FMS","الفائض/العجز الفيدرالي الشهري (مليون دولار NSA)","number","fiscal","US Treasury")
+add("HQMCB10YRP","عائد سندات الشركات عالية الجودة 10 سنوات (Par)","rate","credit","US Treasury")
+add("HQMCB30YRP","عائد سندات الشركات عالية الجودة 30 سنة (Par)","rate","credit","US Treasury")
+add("MCOILWTICO","خام WTI متوسط شهري","level","cost","EIA")
+add("TWEXBGSMTH","مؤشر الدولار الواسع الشهري","level","cost","Federal Reserve")
 PAIRS=[('الإجمالي','PCEPI','DPCERA3M086SBEA'),('السلع','DGDSRG3M086SBEA','DGDSRA3M086SBEA'),('المعمرة','DDURRG3M086SBEA','DDURRA3M086SBEA'),('غير المعمرة','DNDGRG3M086SBEA','DNDGRA3M086SBEA'),('الخدمات','DSERRG3M086SBEA','DSERRA3M086SBEA')]
 def now(): return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
 def monthshift(m,n):
@@ -225,7 +230,7 @@ def clean_public(data):
  data['series'].pop('PP001260M',None);data.get('status',{}).pop('PP001260M',None)
  data['categories']=[]
  data.pop('file_month',None);data.pop('snapshot_date',None);data.pop('seed_date',None)
- data['version']='3.0-official'
+ data['version']='4.0-official'
  return data
 
 def update():
@@ -283,12 +288,14 @@ def update():
    install(k,p,dict(label={'census_dc':'إنفاق بناء مراكز البيانات','census_nonres':'البناء الخاص غير السكني','census_other':'البناء غير السكني دون مراكز البيانات'}[k],kind='flow',group='ai',agency='US Census',url=research.CENSUS_URL))
   archive('Census_private_SAAR.xlsx',raw,stamp);status['CENSUS_DC']={'state':'ok','checked':now()};ok+=1
  except Exception as e:fail('CENSUS_DC',e)
+ macro_v4.update_v4(data,archive,stamp)
  if ok:data['last_success']=now()
  data['pairs']=PAIRS;data['specs']=SPECS
  save(data);print(f'{ok} sources updated; failures retained in status.');return ok
 
 def save(data):
  data=research.run(clean_public(data))
+ macro_v4.attach_vintage(data)
  SITE.mkdir(exist_ok=True); text=json.dumps(data,ensure_ascii=False,allow_nan=False,separators=(',',':')); tmp=DATA.with_suffix('.tmp');tmp.write_text(text,encoding='utf8');tmp.replace(DATA)
  template=(ROOT/'template.html').read_text(encoding='utf8'); html=template.replace('/*DATA*/null',text.replace('</','<\\/'));p=SITE/'index.html'; t=p.with_suffix('.tmp');t.write_text(html,encoding='utf8');t.replace(p)
 
