@@ -16,6 +16,22 @@ class TestMonitor(unittest.TestCase):
  def test_dispersion(self):
   raw=b'<table><tr><th>Measures</th><th>10/26/2026</th></tr><tr><td>Median</td><td>3.2</td></tr><tr><td>Change in Inflation</td><td></td></tr><tr><td>Median</td><td>-0.1</td></tr><tr><td>Fraction of Items with Price Increases***</td><td>83.6</td></tr><tr><td>Fraction of Expenditures with Price Increases***</td><td>92.4</td></tr></table>'
   x=dispersion_parse(raw);self.assertEqual(x['diff_items']['2026-10'],83.6);self.assertEqual(x['median_accel']['2026-10'],-.1)
- def test_seed(self):
-  d=json.loads(DATA.read_text());s=d['series'];self.assertAlmostEqual(s['file_1']['points']['2026-10'],3.26111);self.assertAlmostEqual(s['file_236']['points']['2026-10']+s['file_237']['points']['2026-10'],.257);self.assertNotIn('2025-10',s['IZ3344']['points']);self.assertGreater(len(d['categories']),100)
+ def test_official_public(self):
+  d=json.loads(DATA.read_text());self.assertFalse(any(k.startswith('file_') for k in d['series']))
+ def test_month_format(self):
+  from monitor import monthparse
+  self.assertEqual(monthparse('2026m1'),'2026-01')
+  self.assertIsNone(monthparse('2026m13'))
+ def test_detail(self):
+  from monitor import official_detail_parse
+  reg=b'%SeriesCode,SeriesLabel,TableId:LineNo\nP,Computer software and accessories,U20404:50\nE,Computer software and accessories,U20405:50\nQ,Personal computers/tablets and peripheral equipment,U20404:49\nF,Personal computers/tablets and peripheral equipment,U20405:49\nDPCCRC,PCE excluding food and energy,U20405:380\n'
+  rows=['%SeriesCode,Period,Value']
+  for y in (2024,2025):
+   for m in range(1,13):
+    for code,v in [('P',100 if y==2024 else 110),('E',10),('Q',100),('F',5),('DPCCRC',100)]:
+     rows.append(f'{code},{y}M{m:02d},{v}')
+  out=official_detail_parse(reg,('\n'.join(rows)).encode())
+  import math
+  self.assertAlmostEqual(out['bea_software_contrib']['points']['2025-01'],10*math.log(1.1))
+  self.assertEqual(out['bea_computers_contrib']['points']['2025-01'],0)
 if __name__=='__main__':unittest.main()
