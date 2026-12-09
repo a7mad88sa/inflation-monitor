@@ -2,7 +2,7 @@ name: Daily inflation refresh
 on:
   workflow_dispatch:
   push:
-    branches: [official-data-v3]
+    branches: [official-data-v3-panel]
   schedule:
     - cron: '15 15 * * *'
 permissions:
