@@ -22,9 +22,6 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Validate source parsers and research functions
         run: python -m unittest -v
-      - name: ALFRED point-in-time test (development only)
-        if: github.ref_name == 'macro-v4-validation'
-        run: python macro_v4.py || echo 'ALFRED test incomplete; diagnostics preserved'
       - name: Update sources
         run: python monitor.py --update
         env:
