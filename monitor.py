@@ -1,4 +1,7 @@
 """US inflation monitor. Local-first; no imputation or mixed-vintage joins."""
+import research
+import panel
+import zipfile
 import argparse, csv, io, json, math, re, os, datetime as dt, concurrent.futures as cf
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -11,6 +14,36 @@ SUP=SF+'supply-and-demand-driven-pce-inflation/'
 SPECS={}
 def add(id,label,kind,group,agency): SPECS[id]=dict(label=label,kind=kind,group=group,agency=agency,url='https://fred.stlouisfed.org/series/'+id)
 for x in [('PCEPI','التضخم العام','level','inflation','BEA'),('PCEPILFE','التضخم الأساسي','level','inflation','BEA'),('PCETRIM12M159SFRBDAL','التضخم المقصوص','rate','inflation','Dallas Fed'),('PCETRIM6M680SFRBDAL','المقصوص: 6 أشهر سنوياً','rate6','inflation','Dallas Fed'),('MPCEI02FRBCLE','التضخم الوسيط','rate','inflation','Cleveland Fed'),('DGDSRG3M086SBEA','أسعار السلع','level','price','BEA'),('DDURRG3M086SBEA','أسعار السلع المعمرة','level','price','BEA'),('DNDGRG3M086SBEA','أسعار السلع غير المعمرة','level','price','BEA'),('DSERRG3M086SBEA','أسعار الخدمات','level','price','BEA'),('DPCERA3M086SBEA','الاستهلاك الحقيقي','level','quantity','BEA'),('DGDSRA3M086SBEA','الاستهلاك الحقيقي للسلع','level','quantity','BEA'),('DDURRA3M086SBEA','الاستهلاك الحقيقي للمعمرة','level','quantity','BEA'),('DNDGRA3M086SBEA','الاستهلاك الحقيقي لغير المعمرة','level','quantity','BEA'),('DSERRA3M086SBEA','الاستهلاك الحقيقي للخدمات','level','quantity','BEA'),('PPIFIS','أسعار المنتجين: الطلب النهائي (SA)','level','cost','BLS'),('PPIFID','أسعار المنتجين: الطلب النهائي (NSA)','nsa','cost','BLS'),('IREXFUELS','أسعار الواردات باستثناء الوقود','nsa','cost','BLS'),('IR2','أسعار واردات السلع الرأسمالية','nsa','cost','BLS'),('IR4','أسعار واردات السلع الاستهلاكية دون السيارات','nsa','cost','BLS'),('IZ3344','أسعار واردات أشباه الموصلات والمكونات','nsa','tech','BLS'),('BOPGIMP','واردات السلع: ميزان المدفوعات','flow','trade','BEA / Census'),('BOPGEXP','صادرات السلع: ميزان المدفوعات','flow','trade','BEA / Census')]: add(*x)
+add('IA001260M','الخدمات باستثناء الإسكان والطاقة (Supercore)','level','inflation','BEA')
+add("DPCXRG3M086SBEA","التضخم الأساسي السوقي","level","regime","BEA")
+add("UNRATE","البطالة","rate","labor","BLS")
+add("UNEMPLOY","عدد العاطلين (ألف)","level","labor","BLS")
+add("JTSJOL","الشواغر (ألف)","level","labor","BLS")
+add("CES0500000003","متوسط الأجر بالساعة","level","labor","BLS")
+add("PAYEMS","الوظائف غير الزراعية (ألف)","level","labor","BLS")
+add("SAHMREALTIME","قاعدة Sahm الآنية","rate","labor","Federal Reserve / Sahm")
+add("PSAVERT","معدل الادخار الشخصي","rate","demand_macro","BEA")
+add("DSPIC96","الدخل الحقيقي المتاح","level","demand_macro","BEA")
+add("FEDFUNDS","الفائدة الفيدرالية الفعلية","rate","financial","Federal Reserve")
+add("GS10","عائد الخزانة 10 سنوات","rate","financial","Federal Reserve")
+add("GS2","عائد الخزانة سنتان","rate","financial","Federal Reserve")
+add("TB3MS","عائد أذون 3 أشهر","rate","financial","Federal Reserve")
+add("T10YIEM","تعادل التضخم 10 سنوات","rate","financial","Federal Reserve")
+add("T5YIFRM","تعادل التضخم 5y5y","rate","financial","Federal Reserve")
+add("PCU33443344","أسعار منتجي الشرائح والمكونات","nsa","ai","BLS")
+add("CUSR0000SEHF01","أسعار الكهرباء للمستهلك","level","ai","BLS")
+add("PCU523940523940","أسعار منتجي خدمات إدارة المحافظ والاستشارات","nsa","regime","BLS")
+add("ULCNFB","تكلفة وحدة العمل (فصلي)","level","productivity","BLS")
+add("OPHNFB","إنتاجية ساعة العمل (فصلي)","level","productivity","BLS")
+add("NFCI","مؤشر الظروف المالية (متوسط شهر مكتمل)","rate","financial","Chicago Fed")
+add("WRESBAL","احتياطيات المصارف (متوسط شهر مكتمل، مليون دولار)","level","liquidity","Federal Reserve")
+add("RRPONTSYD","الريبو العكسي لليلة (متوسط شهر مكتمل، مليار دولار)","rate","liquidity","Federal Reserve")
+add("B235RC1Q027SBEA","إيرادات الرسوم الجمركية (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("A255RC1Q027SBEA","واردات السلع (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("GDP","الناتج الاسمي (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("A091RC1Q027SBEA","مدفوعات فوائد الحكومة الفيدرالية (فصلي، مليار دولار SAAR)","level","fiscal","BEA")
+add("GFDEBTN","إجمالي الدين العام الفيدرالي (فصلي، مليون دولار)","level","fiscal","US Treasury")
+add("MTSDS133FMS","الفائض/العجز الفيدرالي الشهري (مليون دولار NSA)","number","fiscal","US Treasury")
 PAIRS=[('الإجمالي','PCEPI','DPCERA3M086SBEA'),('السلع','DGDSRG3M086SBEA','DGDSRA3M086SBEA'),('المعمرة','DDURRG3M086SBEA','DDURRA3M086SBEA'),('غير المعمرة','DNDGRG3M086SBEA','DNDGRA3M086SBEA'),('الخدمات','DSERRG3M086SBEA','DSERRA3M086SBEA')]
 def now(): return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
 def monthshift(m,n):
@@ -40,7 +73,7 @@ def fred_parse(raw,id):
  return out
 
 def fetch_fred(id):
- raw=get('https://fred.stlouisfed.org/graph/fredgraph.csv?'+urlencode({'id':id}));return fred_parse(raw,id),raw
+ raw=get('https://fred.stlouisfed.org/graph/fredgraph.csv?'+urlencode({'id':id}));return (research.completed_month_parse(raw,id) if id in ('NFCI','WRESBAL','RRPONTSYD') else fred_parse(raw,id)),raw
 
 def archive(tag,raw,stamp):
  p=RAW/stamp; p.mkdir(parents=True,exist_ok=True); (p/tag).write_bytes(raw)
@@ -103,8 +136,100 @@ def bea_detail(key,table):
  if not out:raise ValueError('no matched BEA detailed rows')
  return out,raw
 
+
+# Official monthly BEA flat files, no API key. Join by register code, not by row order.
+BEA_FLAT='https://apps.bea.gov/national/Release/TXT/'
+DETAIL_NAMES={
+ 'software':('computer software and accessories',),
+ 'computers':('personal computers/tablets and peripheral equipment','personal computers and peripheral equipment'),
+ 'portfolio':('portfolio management and investment advice services','portfolio management and investment advice'),
+ 'newspapers':('newspapers and periodicals',),
+ 'airfare':('air transportation','airline fares'),
+ 'prescriptions':('prescription drugs','prescription medications'),
+ 'hotels':('hotels and motels','hotels and motels including lodging for students'),
+ 'games':('games toys and hobbies','games, toys, and hobbies'),
+}
+def norm_label(s):
+ return re.sub(r'[^a-z0-9]+',' ',str(s).lower()).strip()
+def flat_rows(raw):
+ return csv.DictReader(io.StringIO(raw.decode('utf-8-sig',errors='strict')))
+def official_detail_parse(register,monthly):
+ by_table={k:{} for k in ('U20404','U20405','U20403')}
+ for r in flat_rows(register):
+  code=r.get('%SeriesCode','').strip(); label=r.get('SeriesLabel','').strip()
+  for token in r.get('TableId:LineNo','').split('|'):
+   t,sep,line=token.strip().partition(':')
+   if t in by_table and line.strip().isdigit() and code and label:
+    n=int(line); by_table[t].setdefault(n,[]).append((code,label))
+ def pick(table,aliases):
+  a={norm_label(x) for x in aliases}; matches=[]
+  for n,rows in by_table[table].items():
+   for code,label in rows:
+    if norm_label(label) in a:matches.append((n,code,label))
+  unique=list(dict.fromkeys(matches))
+  return unique[0] if len(unique)==1 else None
+ selected={}
+ for key,aliases in DETAIL_NAMES.items():
+  p=pick('U20404',aliases); e=pick('U20405',aliases); q=pick('U20403',aliases)
+  if p and e and p[0]==e[0]:
+   selected[key]=(p,e,q if q and q[0]==p[0] else None)
+ core=pick('U20405',('PCE excluding food and energy','personal consumption expenditures excluding food and energy'))
+ if not core:
+  matches=[(n,c,l) for n,rows in by_table['U20405'].items() for c,l in rows if c=='DPCCRC']
+  if len(matches)==1:core=matches[0]
+ if not core or not all(k in selected for k in ('software','computers')):
+  raise ValueError('BEA register mapping incomplete; inspect SeriesLabel and table membership')
+ wanted={core[1]}|{x[1] for trio in selected.values() for x in trio if x}
+ points={c:{} for c in wanted}
+ for r in flat_rows(monthly):
+  code=r.get('%SeriesCode','').strip()
+  if code not in points:continue
+  m=monthparse(r.get('Period','')); v=num(r.get('Value'))
+  if m and m<=dt.date.today().isoformat()[:7] and v is not None and v>0:
+   if m in points[code] and points[code][m]!=v:raise ValueError('duplicate BEA observation')
+   points[code][m]=v
+ denom=points[core[1]]
+ if len(denom)<13:raise ValueError('insufficient core nominal expenditure history')
+ result={}
+ def meta(label,kind,p,code,table):
+  return dict(label=label,kind=kind,group='official_detail',agency='BEA / calculated' if kind in ('pp','share') else 'BEA',url=BEA_FLAT,points=p,code=code,table=table)
+ for key,(p,e,q) in selected.items():
+  price,exp=points[p[1]],points[e[1]]
+  if len(price)<13 or len(exp)<13:continue
+  # Bilateral average of current and year-ago nominal core shares times log price change.
+  # An explicitly approximate, non-additive contribution; not an official Fisher decomposition.
+  weights={m:100*v/denom[m] for m,v in exp.items() if m in denom and v<=denom[m]}
+  contributions={}
+  for m,w in weights.items():
+   lag=monthshift(m,-12)
+   if lag in weights and m in price and lag in price:
+    contributions[m]=(w+weights[lag])/2*math.log(price[m]/price[lag])
+  result['bea_'+key+'_price']=meta(p[2],'level',price,p[1],'2.4.4U')
+  result['bea_'+key+'_nominal']=meta(e[2],'flow',exp,e[1],'2.4.5U')
+  result['bea_'+key+'_weight']=meta(p[2],'share',weights,e[1],'2.4.5U')
+  result['bea_'+key+'_contrib']=meta(p[2],'pp',contributions,p[1],'2.4.4U + 2.4.5U')
+  if q and len(points[q[1]])>=13:
+   result['bea_'+key+'_qty']=meta(q[2],'level',points[q[1]],q[1],'2.4.3U')
+  else:
+   # Expenditure divided by own price index, a volume proxy, not a published chained-dollar level.
+   result['bea_'+key+'_qty']=meta(p[2]+' (nominal/price volume proxy)','level',{m:100*v/price[m] for m,v in exp.items() if m in price},e[1]+' / '+p[1],'2.4.5U / 2.4.4U')
+ for k in ('software','computers'):
+  if len(result.get('bea_'+k+'_contrib',{}).get('points',{}))<12:raise ValueError('required technology contribution missing')
+ return result
+def clean_public(data):
+ # Do not distribute proprietary workbook observations or frozen snapshots.
+ for k in list(data['series']):
+  if k.startswith('file_') or k.startswith('stl_') or k=='ppi_yoy_published':del data['series'][k]
+ for k in list(data.get('status',{})):
+  if k.startswith('file_') or k.startswith('stl_') or k in ('ppi_yoy_published','U20403','U20404'):del data['status'][k]
+ data['series'].pop('PP001260M',None);data.get('status',{}).pop('PP001260M',None)
+ data['categories']=[]
+ data.pop('file_month',None);data.pop('snapshot_date',None);data.pop('seed_date',None)
+ data['version']='3.0-official'
+ return data
+
 def update():
- data=json.loads(DATA.read_text(encoding='utf8')); stamp=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'); status=data.setdefault('status',{}); data['last_attempt']=now(); ok=0
+ data=clean_public(json.loads(DATA.read_text(encoding='utf8'))); stamp=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'); status=data.setdefault('status',{}); data['last_attempt']=now(); ok=0
  def install(id,points,meta):
   data['series'][id]={**meta,'points':points,'retrieved':now()};status[id]={'state':'ok','checked':now()}
  def fail(id,e):status[id]={'state':'error','checked':now(),'message':str(e)[:250]}
@@ -125,22 +250,45 @@ def update():
     old=data['series'].get(id,{}).get('points',{}); merged={**old,**p};install(id,merged,dict(label=id,kind='pp' if name=='SF_SUPPLY' else 'rate',group=name,agency='San Francisco Fed',url=SUP if name=='SF_SUPPLY' else DISP))
    status[name]={'state':'ok','checked':now()};ok+=1
   except Exception as e:fail(name,e)
- key=os.getenv('BEA_API_KEY')
- if key:
-  for table,suffix in [('U20404','price'),('U20403','qty')]:
-   try:
-    pts,raw=bea_detail(key,table); archive(table+'.json',raw,stamp)
-    for id,p in pts.items():
-     install('bea_'+id+'_'+suffix,p,dict(label=id+' '+suffix,kind='level',group='tech_detail',agency='BEA',url='https://www.bea.gov/data/consumer-spending/main'))
-    status[table]={'state':'ok','checked':now()};ok+=1
-   except Exception as e:fail(table,str(e).replace(key,'[redacted]'))
- else:
-  for table in ('U20404','U20403'):status[table]={'state':'optional','message':'BEA_API_KEY not configured'}
+ try:
+  try:
+   reg=get(BEA_FLAT+'SeriesRegister.txt'); raw=get(BEA_FLAT+'nipadataM.txt')
+   pts=official_detail_parse(reg,raw)
+  except Exception:
+   z=zipfile.ZipFile(io.BytesIO(get('https://www.bea.gov/national/Release/TXT/FlatFiles.ZIP')))
+   reg=z.read('SeriesRegister.txt'); raw=z.read('nipadataM.txt')
+  pts=official_detail_parse(reg,raw)
+  # Store only the selected official observations, not the large full flat file on each run.
+  prior=[max(v['points']) for k,v in data['series'].items() if k.startswith('bea_') and k.endswith('_contrib') and v.get('points')]
+  current=max(pts['bea_software_contrib']['points'])
+  if prior and current<max(prior):raise ValueError('BEA detailed release older than cache')
+  archive('BEA_selected.json',json.dumps(pts,ensure_ascii=False).encode('utf8'),stamp)
+  for k,v in pts.items():install(k,v['points'],{a:b for a,b in v.items() if a!='points'})
+  status['BEA_DETAIL']={'state':'ok','checked':now(),'month':current,'series':len(pts)};ok+=1
+  try:
+   p,derived=panel.parse(reg,raw)
+   target=SITE/'pce_panel.json'
+   if target.exists() and p['latest']<json.loads(target.read_text(encoding='utf8'))['latest']:raise ValueError('basket older than cache')
+   panel.save_panel(p,target)
+   for k,v in derived.items():install(k,v['points'],{a:b for a,b in v.items() if a!='points'})
+   data['panel']={k:p[k] for k in ('latest','coverage','unmatched')};data['panel']['count']=len(p['items'])
+   status['BEA_PANEL']={'state':'ok','checked':now(),'month':p['latest'],'items':len(p['items'])};ok+=1
+  except Exception as e:fail('BEA_PANEL',e)
+ except Exception as e:fail('BEA_DETAIL',e)
+ try:
+  raw=get(research.CENSUS_URL); pts=research.census_parse(raw)
+  for k,p in pts.items():
+   old=data['series'].get(k,{}).get('points',{})
+   if old and max(p)<max(old):raise ValueError('Census workbook older than cache')
+   install(k,p,dict(label={'census_dc':'إنفاق بناء مراكز البيانات','census_nonres':'البناء الخاص غير السكني','census_other':'البناء غير السكني دون مراكز البيانات'}[k],kind='flow',group='ai',agency='US Census',url=research.CENSUS_URL))
+  archive('Census_private_SAAR.xlsx',raw,stamp);status['CENSUS_DC']={'state':'ok','checked':now()};ok+=1
+ except Exception as e:fail('CENSUS_DC',e)
  if ok:data['last_success']=now()
  data['pairs']=PAIRS;data['specs']=SPECS
  save(data);print(f'{ok} sources updated; failures retained in status.');return ok
 
 def save(data):
+ data=research.run(clean_public(data))
  SITE.mkdir(exist_ok=True); text=json.dumps(data,ensure_ascii=False,allow_nan=False,separators=(',',':')); tmp=DATA.with_suffix('.tmp');tmp.write_text(text,encoding='utf8');tmp.replace(DATA)
  template=(ROOT/'template.html').read_text(encoding='utf8'); html=template.replace('/*DATA*/null',text.replace('</','<\\/'));p=SITE/'index.html'; t=p.with_suffix('.tmp');t.write_text(html,encoding='utf8');t.replace(p)
 
