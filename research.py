@@ -33,6 +33,12 @@ def completed_month_parse(raw,id):
  if len(out)<13:raise ValueError('insufficient monthly history')
  return out
 
+def quarter_reserves(s,m):
+ g=value(s,'GDP',m);vals=[value(s,'WRESBAL',shift(m,i)) for i in (0,1,2)]
+ return sum(vals)/3/g/10 if g and all(v is not None for v in vals) else None
+def trailing_deficit(s,m):
+ v=[value(s,'MTSDS133FMS',shift(m,-i)) for i in range(12)]
+ return -sum(v)/1000 if all(x is not None for x in v) else None
 def research_series(data):
  s=data['series']; months=sorted({m for k in ('PCEPILFE','UNRATE','JTSJOL','FEDFUNDS','ULCNFB','GS10','NFCI','WRESBAL') for m in s.get(k,{}).get('points',{})})
  definitions={
@@ -50,6 +56,11 @@ def research_series(data):
  'm_chip_gap':('تضخم واردات الشرائح ناقص أسعار منتجي الشرائح','pp',lambda m:diff(grow(s,'IZ3344',m),grow(s,'PCU33443344',m))),
  'm_ulc':('تكلفة وحدة العمل: نمو سنوي (فصلي)','rate',lambda m:grow(s,'ULCNFB',m)),
  'm_prod':('إنتاجية العمل: نمو سنوي (فصلي)','rate',lambda m:grow(s,'OPHNFB',m)),
+ 'm_customs_ratio':('إيرادات الجمارك / واردات السلع: مؤشر تقريبي (فصلي)','rate',lambda m:calc(s,['B235RC1Q027SBEA','A255RC1Q027SBEA'],m,lambda a,b:100*a/b if b>0 else None)),
+ 'm_interest_gdp':('مدفوعات فوائد الحكومة / GDP (فصلي)','rate',lambda m:calc(s,['A091RC1Q027SBEA','GDP'],m,lambda a,b:100*a/b if b>0 else None)),
+ 'm_debt_gdp':('الدين الفيدرالي الإجمالي / GDP (فصلي)','rate',lambda m:calc(s,['GFDEBTN','GDP'],m,lambda a,b:a/b/10 if b>0 else None)),
+ 'm_reserve_gdp':('متوسط احتياطيات المصارف الفصلية / GDP','rate',lambda m:quarter_reserves(s,m)),
+ 'm_deficit_12':('العجز التراكمي لـ12 شهراً (مليار دولار، موجب = عجز)','number',lambda m:trailing_deficit(s,m)),
  'm_price_qty':('تضخم السلع ناقص نمو كمياتها السنوي','pp',lambda m:diff(grow(s,'DGDSRG3M086SBEA',m),grow(s,'DGDSRA3M086SBEA',m))),
  }
  for key,(label,kind,fn) in definitions.items():
